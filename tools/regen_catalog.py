@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
+# -*- coding: utf-8 -*-
 
 # Copyright © 2025-2026 Wenze Wei. All Rights Reserved.
 #
-# This file is part of Encre.
-# The Encre project belongs to the Dunimd Team.
+# This file is part of Encre Agent.
+# The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -19,6 +20,8 @@
 #
 # DISCLAIMER: Users must comply with applicable AI regulations.
 # Non-compliance may result in service termination or legal liability.
+
+from __future__ import annotations
 
 """Registry-repo tooling: merge ``catalog.d/*.json`` into ``catalog.json``.
 
@@ -33,8 +36,6 @@ Modes:
                                                       # on PyPI (no NAMEs = all)
     python tools/regen_catalog.py --out F             # write catalog.json at F
 """
-
-from __future__ import annotations
 
 import argparse
 import json
@@ -71,13 +72,13 @@ def check_pypi(doc: dict, only: list[str] | None = None) -> list[str]:
     """Verify each catalogued artifact is actually on PyPI, byte-identical.
 
     The plugin author uploads to PyPI BEFORE opening the registry PR
-    (``encre-plugin publish``); this is the gate that makes a merge mean
-    "the pinned wheel with this exact digest is downloadable".  A squatted
-    or tampered distribution file fails here, not on the user's machine.
+    (``encre-plugin publish``); this is the gate that makes a merge mean "the
+    pinned wheel with this exact digest is downloadable".  A squatted or
+    tampered distribution file fails here, not on the user's machine.
 
-    ``only`` restricts the cross-check to the given plugin names (the PR
-    gate uses it to verify just the changed entries; the publish workflow
-    always checks the full catalog).
+    ``only`` restricts the cross-check to the given plugin names (the PR gate
+    uses it to verify just the changed entries; the publish workflow always
+    checks the full catalog).
     """
     problems: list[str] = []
     wanted = {str(o).removesuffix(".json") for o in only} if only else None
@@ -124,6 +125,12 @@ def main(argv: list[str] | None = None) -> int:
         print("catalog validation FAILED:", file=sys.stderr)
         for line in violations:
             print(f"  - {line}", file=sys.stderr)
+        return 1
+    # An empty index is schema-valid but useless: it would ship a market that
+    # silently lists nothing.  The registry must never publish one, and the PR
+    # gate must never merge a change that empties it.
+    if not doc["plugins"]:
+        print("catalog validation FAILED: no entries under " + str(args.entries), file=sys.stderr)
         return 1
     if args.check_pypi is not None:
         problems = check_pypi(doc, only=args.check_pypi or None)

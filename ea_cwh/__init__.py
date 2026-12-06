@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
+# -*- coding: utf-8 -*-
 
 # Copyright © 2025-2026 Wenze Wei. All Rights Reserved.
 #
-# This file is part of Encre.
-# The Encre project belongs to the Dunimd Team.
+# This file is part of Encre Agent.
+# The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -20,18 +21,19 @@
 # DISCLAIMER: Users must comply with applicable AI regulations.
 # Non-compliance may result in service termination or legal liability.
 
+from __future__ import annotations
+
 """ea-cwh — the Encre Agent plugin market central index.
 
 This package carries exactly one piece of data: ``catalog.json``, the
-authoritative list of every plugin published to the central repository.
-It is regenerated and re-published by the registry repository's CI on
-each merge; nobody hand-edits the shipped file.
+authoritative list of every plugin published to the central repository.  It
+is regenerated and re-published by the registry repository's CI on each
+merge; nobody hand-edits the shipped file.
 
 The market backend never talks to the network to render the store: it
 upgrades this package on a schedule (``pip install -U ea-cwh``) and then
-reads the bundled catalog locally through the small stdlib-only API
-below.  A failed upgrade simply leaves the last known-good index in
-place.
+reads the bundled catalog locally through the small stdlib-only API below.
+A failed upgrade simply leaves the last known-good index in place.
 
 Entry contract (see :func:`validate_catalog`):
 
@@ -50,18 +52,46 @@ Entry contract (see :func:`validate_catalog`):
 * ``icon`` is a short render token — a lucide icon name, a single emoji,
   or a file name inside the plugin wheel's ``ui/`` assets — never binary
   data; bitmaps always travel in the plugin wheel, not in this index.
+* ``readme`` is the plugin package's own README.md text, pinned so the
+  market can introduce a plugin the machine has not installed yet.  It is
+  prose (markdown), size-capped; nothing executable ever rides this field.
+* ``releases`` is the plugin's published version history, newest first —
+  one ``{version, artifacts, published_at}`` record per release, bounded —
+  so the market can install any past version through the same
+  digest-verified path as the newest one.
+* ``skill_details`` pins each bundled skill's front-matter name and
+  description so an UNINSTALLED plugin introduces its skills exactly the
+  way the installed copy does.
 * ``published_at`` is the ISO-8601 UTC stamp of the PyPI upload.
 * ``yanked`` is a boolean; yanked entries never surface as updates.
 """
-
-from __future__ import annotations
 
 import json
 import re
 from pathlib import Path
 from typing import Any
 
-__version__ = "0.1.0"
+
+def _resolve_version() -> str:
+    """Return the installed distribution version, falling back for source runs.
+
+    ``pyproject.toml`` is the single version source.  Reading it through the
+    package metadata keeps ``__version__`` and the published wheel from ever
+    disagreeing, which they did while both were maintained by hand; the literal
+    fallback only covers an uninstalled checkout.
+    """
+    try:
+        from importlib.metadata import PackageNotFoundError, version
+
+        try:
+            return version("ea-cwh")
+        except PackageNotFoundError:
+            return "0.0.0"
+    except Exception:  # pragma: no cover - stdlib always present
+        return "0.0.0"
+
+
+__version__ = _resolve_version()
 
 #: Bumped only on breaking changes to the entry schema below.
 SCHEMA_VERSION = 1
@@ -73,6 +103,10 @@ RESERVED_PREFIXES = ("ea-plugin-", "ea-tool-", "ea-skill-")
 
 _SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 _VERSION_RE = re.compile(r"^\d+[!+.a-zA-Z0-9]*$")  # PEP 440-ish sanity check
+
+#: Largest ``readme`` the index pins per entry — the market's About sheet is
+#: a page of prose, not a file dump, and the index must stay light.
+_README_MAX_BYTES = 256 * 1024
 
 _CATALOG_FILE = Path(__file__).resolve().parent / "catalog.json"
 
@@ -156,8 +190,8 @@ def validate_catalog(doc: Any) -> list[str]:
         doc: The parsed document to check.
 
     Returns:
-        A list of human-readable violations; empty means the document is
-        safe to serve to the market.
+        A list of human-readable violations; empty means the document is safe
+        to serve to the market.
     """
     problems: list[str] = []
     if not isinstance(doc, dict):
@@ -208,8 +242,15 @@ def validate_catalog(doc: Any) -> list[str]:
             problems.append(
                 f"{where}.icon must be a short render token (<=128 chars); "
                 "binary icons belong in the plugin wheel's ui/ assets")
-        # ``display_name`` is the user-facing label; "short and easy to
-        # read" is part of the contract, so the index caps its length.
+        # ``readme`` is the plugin's own introduction, prose only and size-
+        # capped so one entry cannot bloat the whole index.
+        readme = entry.get("readme", "")
+        if not isinstance(readme, str):
+            problems.append(f"{where}.readme must be a string")
+        elif len(readme.encode("utf-8")) > _README_MAX_BYTES:
+            problems.append(f"{where}.readme must stay under {_README_MAX_BYTES} bytes")
+        # ``display_name`` is the user-facing label; "short and easy to read"
+        # is part of the contract, so the index caps its length.
         display_name = entry.get("display_name", "")
         if not isinstance(display_name, str):
             problems.append(f"{where}.display_name must be a string")
@@ -244,4 +285,35 @@ def validate_catalog(doc: Any) -> list[str]:
             for fname, meta in artifacts.items():
                 if not isinstance(meta, dict) or not _SHA256_RE.match(str(meta.get("sha256", ""))):
                     problems.append(f"{where}.artifacts[{fname}].sha256 must be 64 hex chars")
+        # Version history: every past release keeps its own digest set so a
+        # pinned old version installs through the same hash-verified path.
+        # The list is bounded so one chatty plugin cannot bloat the index.
+        releases = entry.get("releases", [])
+        if not isinstance(releases, list):
+            problems.append(f"{where}.releases must be a list")
+        elif len(releases) > 100:
+            problems.append(f"{where}.releases must stay under 100 entries")
+        else:
+            for rel in releases:
+                if not isinstance(rel, dict) or not str(rel.get("version", "")):
+                    problems.append(f"{where}.releases[] must carry a version")
+                    continue
+                rel_artifacts = rel.get("artifacts")
+                if not isinstance(rel_artifacts, dict) or not rel_artifacts or any(
+                    not isinstance(meta, dict) or not _SHA256_RE.match(str(meta.get("sha256", "")))
+                    for meta in rel_artifacts.values()
+                ):
+                    problems.append(
+                        f"{where}.releases[{rel.get('version')}].artifacts must map "
+                        "file names to valid sha256 digests")
+        # ``skill_details`` carries only prose: each bundled skill's front-
+        # matter name and one-line description, nothing executable.
+        details = entry.get("skill_details", [])
+        if not isinstance(details, list) or any(
+            not isinstance(d, dict)
+            or not isinstance(d.get("name", ""), str)
+            or not isinstance(d.get("description", ""), str)
+            for d in details
+        ):
+            problems.append(f"{where}.skill_details must be a list of {{name, description}} objects")
     return problems
